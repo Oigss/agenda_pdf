@@ -10,6 +10,7 @@ import { Folhinha } from './components/Folhinha';
 import { feriado, proximoFeriado } from './lib/feriados';
 import { REPO_URL } from './config';
 import { SAMPLE_TEXT, parseEvents } from './core/parser.js';
+import { eventosDeCheckin } from './core/passagem.js';
 import { useGoogle } from './hooks/useGoogle';
 import { dayMonth, defaultTimeZone, plural, todayIso } from './lib/format';
 import { buildIcs, deleteEvents, downloadText, eventKey, listCalendars, listEvents, sendEvents } from './services/google';
@@ -23,6 +24,14 @@ type Notice = { kind: 'ok' | 'error'; text: string; link?: string } | null;
 
 const TZ_KEY = 'pdfagenda.fuso';
 const THEME_KEY = 'pdfagenda.tema';
+const MODO_KEY = 'pdfagenda.modo';
+
+type Modo = 'geral' | 'passagem';
+
+// Documento geral: datas e compromissos do texto. Passagem: lembrete de check-in.
+function montarEventos(texto: string, modo: Modo): ParsedEvent[] {
+  return modo === 'passagem' ? eventosDeCheckin(texto) : parseEvents(texto);
+}
 
 function readLocal(key: string) {
   try {
@@ -56,9 +65,10 @@ function useHashRoute() {
 export default function App() {
   const route = useHashRoute();
   const [theme, setTheme] = useState<Theme>(() => (document.documentElement.getAttribute('data-theme') as Theme) || 'light');
+  const [modo, setModo] = useState<Modo>(() => (readLocal(MODO_KEY) === 'passagem' ? 'passagem' : 'geral'));
   const [text, setText] = useState(SAMPLE_TEXT);
   const [source, setSource] = useState<Source | null>({ name: 'Exemplo', pages: 1, sample: true, pasted: false });
-  const [events, setEvents] = useState<ParsedEvent[]>(() => parseEvents(SAMPLE_TEXT));
+  const [events, setEvents] = useState<ParsedEvent[]>(() => montarEventos(SAMPLE_TEXT, modo));
   const [timeZone, setTimeZone] = useState(() => readLocal(TZ_KEY) || defaultTimeZone());
   const [results, setResults] = useState<Map<string, RowStatus>>(new Map());
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
@@ -101,9 +111,22 @@ export default function App() {
   const selectedCount = events.filter((e) => e.selected).length;
 
   function loadText(newText: string, src: Source) {
+    const novos = montarEventos(newText, modo);
     setText(newText);
     setSource(src);
-    setEvents(parseEvents(newText));
+    setEvents(novos);
+    setResults(new Map());
+    setNotice(
+      modo === 'passagem' && novos.length === 0
+        ? { kind: 'error', text: 'Não encontrei nenhum voo neste PDF. Confira se é um bilhete ou use o modo "Documento geral".' }
+        : null
+    );
+  }
+
+  function changeModo(next: Modo) {
+    setModo(next);
+    writeLocal(MODO_KEY, next);
+    setEvents(montarEventos(text, next));
     setResults(new Map());
     setNotice(null);
   }
@@ -247,6 +270,28 @@ export default function App() {
           <Hoje />
         </div>
 
+        <div role="radiogroup" aria-label="Tipo de documento" className="-mb-3 flex flex-wrap gap-2">
+          {(
+            [
+              ['geral', 'Documento geral'],
+              ['passagem', 'Passagem de viagem'],
+            ] as const
+          ).map(([valor, rotulo]) => (
+            <button
+              key={valor}
+              type="button"
+              role="radio"
+              aria-checked={modo === valor}
+              onClick={() => changeModo(valor)}
+              className={`rounded-full px-4 py-2 text-sm font-semibold transition ${
+                modo === valor ? 'bg-ink text-paper' : 'bg-paper text-muted ring-1 ring-line hover:text-ink'
+              }`}
+            >
+              {rotulo}
+            </button>
+          ))}
+        </div>
+
         <PdfInput source={source} found={events.length} onText={loadText} />
 
         {notice && (
@@ -349,3 +394,4 @@ function Hoje() {
     </figure>
   );
 }
+//Adiciona modo passagem de viagem
